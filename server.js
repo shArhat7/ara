@@ -1,0 +1,21 @@
+require('dotenv').config();
+const express=require('express');
+const pool=require('./db');
+const app=express();
+pool.on('error',e=>console.error('Pool error:',e.code||e.name));
+app.use((req,res,next)=>{const start=Date.now();res.on('finish',()=>console.log(new Date().toISOString(),req.method,req.path,res.statusCode,Date.now()-start+'ms'));next();});
+app.use(express.json({limit:'32kb'}));
+app.use(express.static(__dirname+'/public'));
+app.get('/info',(req,res)=>res.json({status:'ok',variant:process.env.STUDENT_VARIANT||'10'}));
+app.get('/health',(req,res)=>res.json({status:'ok',time:new Date().toISOString()}));
+app.get('/health/db',async(req,res)=>{try{await pool.query('SELECT 1');res.json({status:'ok',database:'connected'});}catch(e){console.error('DB health:',e.code||e.name);res.status(503).json({status:'degraded',database:'unavailable'});}});
+const all=async(req,res)=>res.json((await pool.query('SELECT * FROM files ORDER BY id')).rows);
+app.get('/files',all);app.get('/api/files',all);
+app.param('id',(req,res,next,id)=>{if(!/^\d+$/.test(id)||Number(id)<1||Number(id)>2147483647)return res.status(400).json({error:'ID қате'});next();});
+app.get('/api/files/:id',async(req,res)=>{const r=await pool.query('SELECT * FROM files WHERE id=$1',[req.params.id]);if(!r.rowCount)return res.status(404).json({error:'Файл табылмады'});res.json(r.rows[0]);});
+function validate(req,res,next){const {name,mime_type,size_kb}=req.body||{};if(typeof name!=='string'||!name.trim()||name.trim().length>255||typeof mime_type!=='string'||!mime_type.trim()||mime_type.trim().length>120||!Number.isInteger(size_kb)||size_kb<0||size_kb>2147483647)return res.status(400).json({error:'Атауы, MIME түрі және дұрыс көлем міндетті'});req.data=[name.trim(),mime_type.trim(),size_kb];next();}
+app.post('/api/files',validate,async(req,res)=>{const r=await pool.query('INSERT INTO files(name,mime_type,size_kb) VALUES($1,$2,$3) RETURNING *',req.data);res.status(201).json(r.rows[0]);});
+app.put('/api/files/:id',validate,async(req,res)=>{const r=await pool.query('UPDATE files SET name=$1,mime_type=$2,size_kb=$3 WHERE id=$4 RETURNING *',[...req.data,req.params.id]);if(!r.rowCount)return res.status(404).json({error:'Файл табылмады'});res.json(r.rows[0]);});
+app.use((req,res)=>res.status(404).json({error:'Маршрут табылмады'}));
+app.use((err,req,res,next)=>{console.error('Request error:',err.code||err.type||err.name);res.status(err.status===400?400:err.status===413?413:500).json({error:err.status===400?'JSON форматы қате':err.status===413?'Сұраныс тым үлкен':'Сервер қатесі'});});
+app.listen(process.env.PORT||3000,'0.0.0.0',()=>console.log('CloudFiles started'));
